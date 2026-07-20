@@ -237,4 +237,5 @@ clients  (مربوط بـ accounts اختياري)
 
 3. **الـ BLoC في الـ Routes**: كل صفحة تحصل على BLoC instance جديد من GetIt عبر `MultiBlocProvider` في `onGenerateRoute`.
 #   s a r f y a t i - a p p  
+ #   s a r f y a t i - a p p  
  
