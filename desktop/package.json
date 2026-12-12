@@ -1,0 +1,42 @@
+{
+  "name": "sarfiyat-desktop",
+  "version": "2.4.56",
+  "description": "Sarfiyati Windows financial dashboard",
+  "author": "Sarfiyati",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build:web": "node build-web.cjs",
+    "dist": "node build-web.cjs && electron-builder --win --x64 --publish never",
+    "package": "electron-builder --win --x64 --publish never",
+    "test": "node --test test/*.test.cjs"
+  },
+  "devDependencies": {
+    "electron": "44.5.1",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "appId": "com.sarfiyat.desktop",
+    "productName": "Sarfiyati",
+    "asar": true,
+    "directories": { "output": "../output/desktop" },
+    "files": ["main.cjs", "preload.cjs", "google-auth.cjs", "static-server.cjs", "web/**/*", "icon.png", "package.json"],
+    "win": {
+      "icon": "icon.png",
+      "target": ["nsis", "portable"],
+      "signExecutable": false
+    },
+    "nsis": {
+      "artifactName": "Sarfiyati-Setup-${version}-${arch}.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Sarfiyati",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": { "artifactName": "Sarfiyati-Portable-${version}-${arch}.${ext}" }
+  }
+}

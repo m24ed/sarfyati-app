@@ -1,0 +1,34 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() { return request.auth != null; }
+    function owns(accountId) {
+      return signedIn() &&
+        firestore.get(/databases/(default)/documents/accounts/$(accountId)).data.ownerUid == request.auth.uid;
+    }
+    function linked(accountId) {
+      return signedIn() &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.accountIds.hasAny([accountId]);
+    }
+    function validImage() {
+      return request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024 &&
+        request.resource.contentType in ['image/jpeg', 'image/png'];
+    }
+    match /accounts/{accountId}/lists/{listId}/receipts/{uploaderId}/{receiptId} {
+      // Metadata is created first under Firestore's list permission checks.
+      // At most two Firestore document accesses in each Storage evaluation.
+      allow create, update: if signedIn() && request.auth.uid == uploaderId &&
+        validImage() &&
+        firestore.get(/databases/(default)/documents/accounts/$(accountId)/lists/$(listId)/receipts/$(receiptId)).data.createdByUid == request.auth.uid;
+      allow read, delete: if signedIn() &&
+        ((request.auth.uid == uploaderId && linked(accountId)) || owns(accountId));
+    }
+    match /users/{userId}/wallets/personal/lists/{listId}/receipts/{uploaderId}/{receiptId} {
+      allow read, delete: if signedIn() && request.auth.uid == userId && uploaderId == userId;
+      allow create, update: if signedIn() && request.auth.uid == userId &&
+        uploaderId == userId && validImage() &&
+        firestore.get(/databases/(default)/documents/users/$(userId)/wallets/personal/lists/$(listId)/receipts/$(receiptId)).data.createdByUid == userId;
+    }
+  }
+}

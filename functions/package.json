@@ -1,0 +1,15 @@
+{
+  "name": "sarfiyat-backend",
+  "private": true,
+  "main": "deletion.cjs",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.cjs"
+  },
+  "dependencies": {
+    "firebase-admin": "13.5.0",
+    "@google-cloud/storage": "7.22.0"
+  }
+}

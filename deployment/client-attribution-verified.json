@@ -1,0 +1,6 @@
+{
+  "verifiedAt": "2026-10-03T09:49:18.352Z",
+  "ruleset": "projects/sarfiyat-app/rulesets/2edfdae5-60fc-4bea-a483-ad1051c55742",
+  "scope": "optional expense client attribution guard",
+  "dataWrites": false
+}

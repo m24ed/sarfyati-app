@@ -1,0 +1,24 @@
+{
+  "hosting": {
+    "site": "sarfiyat-uxmohamed-legal",
+    "public": "public/legal",
+    "ignore": [
+      ".*"
+    ],
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          {
+            "key": "X-Content-Type-Options",
+            "value": "nosniff"
+          },
+          {
+            "key": "Referrer-Policy",
+            "value": "no-referrer"
+          }
+        ]
+      }
+    ]
+  }
+}

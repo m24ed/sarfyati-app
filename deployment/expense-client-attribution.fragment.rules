@@ -1,0 +1,11 @@
+    // Optional for legacy clients. A linked user can attribute a purchase only
+    // to their own account client; the account owner can record for any client.
+    function validExpenseClientAttribution(accountId, data) {
+      let clientId = data.get('clientId', '');
+      return clientId == null || clientId == '' ||
+        (clientId is string && clientId.size() > 0 && clientId.size() <= 128 &&
+          exists(/databases/$(database)/documents/accounts/$(accountId)/clients/$(clientId)) &&
+          (owns(accountId) ||
+            get(/databases/$(database)/documents/accounts/$(accountId)/clients/$(clientId)).data.get('uid', '') == uid()));
+    }
+

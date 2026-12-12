@@ -1,0 +1,6 @@
+{
+  "verifiedAt": "2026-10-11T10:29:40.943Z",
+  "ruleset": "projects/sarfiyat-app/rulesets/16748e50-8fdd-460d-b4c7-0b58c845b78b",
+  "scope": "owner-only immutable wallet balance entries bound to source",
+  "dataWrites": false
+}

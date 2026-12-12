@@ -1,0 +1,137 @@
+{
+  "project_info": {
+    "project_number": "530797262601",
+    "project_id": "sarfiyat-app",
+    "storage_bucket": "sarfiyat-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:530797262601:android:2e23d96074f435e88bc5d8",
+        "android_client_info": {
+          "package_name": "com.example.sarfiyat_app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "530797262601-jot026bvud45scgv1cvk64o5e3pmphel.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.sarfiyat_app",
+            "certificate_hash": "e4e4cf37f1a8d6391f03d39f374e2f64ca4d3d14"
+          }
+        },
+        {
+          "client_id": "530797262601-qqm89q0dmlfe97o5v0vi8o645u52nbpv.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.sarfiyat_app",
+            "certificate_hash": "71278804577046b1255e61db35fb8b23a548bafe"
+          }
+        },
+        {
+          "client_id": "530797262601-rv1kp3pr5gtb5c2tv6gg4sgljec8ig3r.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.sarfiyat_app",
+            "certificate_hash": "6875627f27c649b1db13316bf0aac99cd1d7c203"
+          }
+        },
+        {
+          "client_id": "530797262601-ts0o1o8i6es8f0lc7orbn90ptrvt26ks.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyADYRINKX1j_HFdIEMcVbtyMXTufO2v5Uo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "530797262601-ts0o1o8i6es8f0lc7orbn90ptrvt26ks.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:530797262601:android:3e9907aa0fa661bc8bc5d8",
+        "android_client_info": {
+          "package_name": "net.astraiq.sarfiati"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "530797262601-s1u37i9etuj7feknrhohuu64s7kjh46u.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "net.astraiq.sarfiati",
+            "certificate_hash": "e4e4cf37f1a8d6391f03d39f374e2f64ca4d3d14"
+          }
+        },
+        {
+          "client_id": "530797262601-ts0o1o8i6es8f0lc7orbn90ptrvt26ks.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyADYRINKX1j_HFdIEMcVbtyMXTufO2v5Uo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "530797262601-ts0o1o8i6es8f0lc7orbn90ptrvt26ks.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:530797262601:android:02f8d16e15688a7b8bc5d8",
+        "android_client_info": {
+          "package_name": "sarfiati.astraiq.net"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "530797262601-rbr8g218ls4gv094svhrp9h7555i4bav.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "sarfiati.astraiq.net",
+            "certificate_hash": "e4e4cf37f1a8d6391f03d39f374e2f64ca4d3d14"
+          }
+        },
+        {
+          "client_id": "530797262601-ts0o1o8i6es8f0lc7orbn90ptrvt26ks.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyADYRINKX1j_HFdIEMcVbtyMXTufO2v5Uo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "530797262601-ts0o1o8i6es8f0lc7orbn90ptrvt26ks.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,9 @@
+{
+  "readAt": "2026-11-26T06:30:28.308Z",
+  "release": "projects/sarfiyat-app/releases/cloud.firestore",
+  "updated": "2026-10-11T10:29:39.270281Z",
+  "ruleset": "projects/sarfiyat-app/rulesets/16748e50-8fdd-460d-b4c7-0b58c845b78b",
+  "created": "2026-10-11T10:29:37.696367Z",
+  "file": "firestore.rules",
+  "sha256": "6a69917513b058521e5304ef248ce8a48bfb255d43b8e8125d36d1133cf0fd9f"
+}

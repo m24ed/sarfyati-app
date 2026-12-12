@@ -1,0 +1,610 @@
+rules_version = '2';
+// TRANSITIONAL | NOT FINAL | UNPUBLISHED
+// Derived from production A. Purpose: Client 45 rollout bridge.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function unchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function boundedBalance(d) {
+      return d.balance is number && d.balance >= 0 && d.balance <= 1000000000000;
+    }
+
+    function accountExpenseValue(data, treasuryId) {
+      return data.get('treasuryId', '') == treasuryId && data.get('settled', false) == false
+        ? -data.get('total', 0) : 0;
+    }
+    function advanceValue(data, treasuryId) {
+      return (data.get('treasuryId', '') == treasuryId
+          ? (data.get('direction', 'granted') == 'received' ? data.get('amount', 0) : -data.get('amount', 0)) : 0) +
+        (data.get('clientTreasuryId', '') == treasuryId ? data.get('amount', 0) : 0);
+    }
+    function walletTransactionValue(data) {
+      return data.get('type', '') in ['deposit','transfer_from_treasury'] ? data.get('amount', 0) :
+        data.get('type', '') in ['transfer_to_treasury','balance_reset'] ? -data.get('amount', 0) : 0;
+    }
+    function sourceAmount(data, kind, treasuryId) {
+      return kind == 'accountExpense' ? accountExpenseValue(data, treasuryId) :
+        kind == 'walletExpense' ? -data.get('total', 0) :
+        kind == 'advance' ? advanceValue(data, treasuryId) :
+        kind == 'treasuryDeposit' ? (data.get('treasuryId', '') == treasuryId && data.get('type', '') == 'credit' && data.get('category', '') == 'treasury_deposit' ? data.get('amount', 0) : 0) :
+        kind == 'savings' ? (data.keys().hasAll(['fundingOwnerUid','walletTransactionId'])
+          ? -data.amountMinor / 100.0 : -data.get('amountMinor', 0) / 100) :
+        walletTransactionValue(data);
+    }
+    function sourceDeltaMatches(path, root, d) {
+      let before = exists(path) ? get(path).data : {};
+      let after = existsAfter(path) ? getAfter(path).data : {};
+      let direction = d.sourceType == 'walletTransaction' && d.treasuryId != '' ? -1 : 1;
+      return before != after && d.balance == d.previousBalance + direction *
+        (sourceAmount(after, d.sourceType, d.treasuryId) - sourceAmount(before, d.sourceType, d.treasuryId));
+    }
+    function sourceBound(root, d) {
+      let accountRoot = /databases/$(database)/documents/accounts/$(d.accountId)/treasuries/$(d.treasuryId);
+      let walletRoot = /databases/$(database)/documents/users/$(d.sourceUid)/wallets/personal;
+      let walletSource = /$(walletRoot)/transactions/$(d.sourceId);
+      // Savings binds directly to its contribution, never to this transfer lookup.
+      let walletData = d.sourceType == 'savings' ? {} :
+        (existsAfter(walletSource) ? getAfter(walletSource).data : (exists(walletSource) ? get(walletSource).data : {}));
+      return d.sourceId is string && d.sourceId.size() > 0 && d.sourceId.size() <= 128 &&
+        ((d.sourceType == 'accountExpense' && root == accountRoot &&
+          sourceDeltaMatches(/databases/$(database)/documents/accounts/$(d.accountId)/expenses/$(d.sourceId), root, d)) ||
+        (d.sourceType == 'advance' && root == accountRoot &&
+          sourceDeltaMatches(/databases/$(database)/documents/accounts/$(d.accountId)/advances/$(d.sourceId), root, d)) ||
+        (d.sourceType == 'treasuryDeposit' && root == accountRoot &&
+          sourceDeltaMatches(/databases/$(database)/documents/accounts/$(d.accountId)/operations/$(d.sourceId), root, d)) ||
+        (d.sourceType == 'walletExpense' && root == walletRoot && d.sourceUid == uid() &&
+          sourceDeltaMatches(/$(walletRoot)/expenses/$(d.sourceId), root, d)) ||
+        (d.sourceType == 'savings' && root == walletRoot && d.sourceUid == uid() &&
+          sourceDeltaMatches(/databases/$(database)/documents/shared_savings/$(d.jarId)/contributions/$(d.sourceId), root, d)) ||
+        (d.sourceType == 'walletTransaction' && d.sourceUid == uid() &&
+          (root == walletRoot || (root == accountRoot && walletData.get('accountId', '') == d.accountId &&
+            walletData.get('treasuryId', '') == d.treasuryId && walletData.get('type', '') in ['transfer_from_treasury','transfer_to_treasury'])) &&
+          sourceDeltaMatches(walletSource, root, d)));
+    }
+
+    function validBalanceEntry(root, entryId) {
+      let before = exists(root) ? get(root).data : {'balance': 0};
+      let after = getAfter(root).data;
+      let d = getAfter(/$(root)/balance_entries/$(entryId)).data;
+      return d.keys().hasOnly(['actorUid','previousBalance','balance','delta','revision','operation','references','createdAt','sourceType','sourceId','accountId','treasuryId','sourceUid','jarId']) &&
+        d.actorUid == uid() && d.createdAt == request.time &&
+        d.previousBalance == before.balance &&
+        (boundedBalance(d) || (d.balance is number && d.balance < 0 && d.balance >= -1000000000000 &&
+          root == /databases/$(database)/documents/accounts/$(d.accountId)/treasuries/$(d.treasuryId) &&
+          ((d.sourceType == 'accountExpense' && d.operation in ['addExpense','updateExpense']) || d.balance >= before.balance))) &&
+        d.delta is number && d.delta != 0 && d.delta == d.balance - d.previousBalance &&
+        d.revision is int && d.revision == before.get('balanceRevision', 0) + 1 &&
+        d.operation is string && d.operation.size() > 0 && d.operation.size() <= 80 &&
+        d.references is list && d.references.size() <= 450 &&
+        after.balance == d.balance && after.balanceRevision == d.revision &&
+        after.lastBalanceEntryId == entryId && sourceBound(root, d);
+    }
+
+    function recordedBalanceChange(root) {
+      let id = request.resource.data.get('lastBalanceEntryId', '');
+      return id is string && id.size() > 0 && id.size() <= 128 &&
+        !exists(/$(root)/balance_entries/$(id)) && validBalanceEntry(root, id);
+    }
+
+    // Optional for legacy clients. A linked user can attribute a purchase only
+    // to their own account client; the account owner can record for any client.
+    function validExpenseClientAttribution(accountId, data) {
+      let clientId = data.get('clientId', '');
+      return clientId == null || clientId == '' ||
+        (clientId is string && clientId.size() > 0 && clientId.size() <= 128 &&
+          exists(/databases/$(database)/documents/accounts/$(accountId)/clients/$(clientId)) &&
+          (owns(accountId) ||
+            get(/databases/$(database)/documents/accounts/$(accountId)/clients/$(clientId)).data.get('uid', '') == uid()));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(uid())).data;
+    }
+
+    function owns(accountId) {
+      return signedIn() &&
+        !exists(/databases/$(database)/documents/_deletion_accounts/$(accountId)) &&
+        get(/databases/$(database)/documents/accounts/$(accountId)).data.ownerUid == uid();
+    }
+
+    function linked(accountId) {
+      let clientId = userData().get('clientIds', {}).get(accountId, '');
+      let client = get(/databases/$(database)/documents/accounts/$(accountId)/clients/$(clientId)).data;
+      return signedIn() &&
+        !exists(/databases/$(database)/documents/_deletion_accounts/$(accountId)) && request.auth.token.email_verified == true &&
+        request.auth.token.email is string && clientId != '' &&
+        client.email == request.auth.token.email.lower() &&
+        client.addedByUid == get(/databases/$(database)/documents/accounts/$(accountId)).data.ownerUid;
+    }
+
+    function accountAccess(accountId) {
+      return owns(accountId) || linked(accountId);
+    }
+
+    function sharedWithCurrentUser(data) {
+      return signedIn() &&
+        request.auth.token.email_verified == true && request.auth.token.email is string &&
+        data.keys().hasAny(['participantEmails']) &&
+        data.participantEmails.hasAny([request.auth.token.email]);
+    }
+
+    function canUseList(accountId, listId) {
+      let list = get(/databases/$(database)/documents/accounts/$(accountId)/lists/$(listId)).data;
+      return owns(accountId) ||
+        (linked(accountId) &&
+          (list.createdByUid == uid() || sharedWithCurrentUser(list)));
+    }
+
+    function canViewListEntry(accountId, listId, entryCreatedByUid) {
+      return owns(accountId) ||
+        (canUseList(accountId, listId) &&
+          entryCreatedByUid == uid());
+    }
+
+    function validReceipt(data) {
+      return data.keys().hasOnly(['createdByUid', 'name', 'contentType', 'size', 'createdAt', 'status']) &&
+        data.createdByUid == uid() &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+        data.contentType in ['image/jpeg', 'image/png'] &&
+        data.size is int && data.size > 0 && data.size <= 10 * 1024 * 1024 &&
+        data.createdAt is timestamp && data.status in ['uploading', 'ready'];
+    }
+
+    match /users/{userId} {
+      allow read, create, update: if signedIn() && userId == uid();
+      allow delete: if false;
+
+      match /planner/{itemId} {
+        function validPlanner() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['ownerUid','kind','title','detail','goalType','category','subcategory','target','progress','done','days','entries','startsAt','endsAt','reminderAt','noteId','createdAt','updatedAt']) &&
+            d.ownerUid == uid() && d.kind in ['goal','challenge','task'] &&
+            d.title is string && d.title.size() > 0 && d.title.size() <= 120 &&
+            d.detail is string && d.detail.size() <= 4000 &&
+            d.goalType in ['purchase','saving','reduce','personal','other'] &&
+            d.category is string && d.category.size() <= 60 && d.subcategory is string && d.subcategory.size() <= 60 &&
+            d.target is number && d.target >= 0 && d.target <= 1000000000000 &&
+            d.progress is number && d.progress >= 0 && d.progress <= d.target &&
+            d.done is bool && d.days is list && d.days.size() <= 366 &&
+            d.entries is list && d.entries.size() <= 1000 &&
+            d.noteId is string && d.noteId.size() <= 128 &&
+            d.startsAt is timestamp && (d.endsAt == null || d.endsAt is timestamp) &&
+            (d.reminderAt == null || (d.kind == 'task' && d.reminderAt is timestamp)) &&
+            d.createdAt is timestamp && d.updatedAt == request.time &&
+            (d.kind != 'challenge' || (d.endsAt is timestamp && d.endsAt >= d.startsAt && d.endsAt <= d.startsAt + duration.value(366, 'd'))) &&
+            (d.kind == 'goal' || (d.target == 0 && d.progress == 0 && d.entries.size() == 0)) &&
+            (d.kind == 'challenge' || d.days.size() == 0);
+        }
+        allow read, delete: if signedIn() && userId == uid();
+        allow create: if signedIn() && userId == uid() && validPlanner();
+        allow update: if signedIn() && userId == uid() && validPlanner() &&
+          request.resource.data.ownerUid == resource.data.ownerUid &&
+          request.resource.data.kind == resource.data.kind &&
+          request.resource.data.createdAt == resource.data.createdAt;
+      }
+
+
+      match /notes/{noteId} {
+        function validNote() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['title', 'body', 'pinned', 'createdByUid', 'createdAt', 'updatedAt']) &&
+            d.title is string && d.title.size() > 0 && d.title.size() <= 120 &&
+            d.body is string && d.body.size() <= 10000 && d.pinned is bool &&
+            d.createdByUid == request.auth.uid && d.createdAt is timestamp && d.updatedAt == request.time;
+        }
+        allow read, delete: if signedIn() && userId == uid();
+        allow create: if signedIn() && userId == uid() && validNote() && request.resource.data.createdAt == request.time;
+        allow update: if signedIn() && userId == uid() && validNote() &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.createdByUid == resource.data.createdByUid;
+      }
+      match /debts/{debtId} {
+        allow read: if signedIn() && userId == uid();
+        allow create: if signedIn() && userId == uid() &&
+          request.resource.data.ownerUid == uid();
+        allow update: if signedIn() && userId == uid() &&
+          resource.data.ownerUid == uid() &&
+          request.resource.data.ownerUid == uid();
+        allow delete: if signedIn() && userId == uid() &&
+          resource.data.ownerUid == uid();
+      }
+
+      match /installments/{installmentId} {
+        allow read: if signedIn() && userId == uid();
+        allow create: if signedIn() && userId == uid() &&
+          request.resource.data.ownerUid == uid();
+        allow update: if signedIn() && userId == uid() &&
+          resource.data.ownerUid == uid() &&
+          request.resource.data.ownerUid == uid();
+        allow delete: if signedIn() && userId == uid() &&
+          resource.data.ownerUid == uid();
+      }
+
+      match /wallets/{walletId} {
+        allow read, write: if signedIn() && userId == uid();
+
+        // Balance entries are written atomically with their source operation.
+        match /balance_entries/{entryId} {
+          allow read: if signedIn() && userId == uid();
+          allow create: if signedIn() && userId == uid() &&
+            validBalanceEntry(/databases/$(database)/documents/users/$(userId)/wallets/$(walletId), entryId);
+          allow update, delete: if false;
+        }
+
+        match /receipts/{receiptId} {
+          allow read, delete: if signedIn() && userId == uid();
+          allow create, update: if signedIn() && userId == uid() &&
+            exists(/databases/$(database)/documents/users/$(userId)/wallets/$(walletId)) &&
+            validReceipt(request.resource.data);
+        }
+
+        match /transactions/{transactionId} {
+          allow read, write: if signedIn() && userId == uid();
+        }
+
+        match /lists/{listId} {
+          allow read, write: if signedIn() && userId == uid();
+          match /receipts/{receiptId} {
+            allow read, delete: if signedIn() && userId == uid();
+            allow create, update: if signedIn() && userId == uid() &&
+              exists(/databases/$(database)/documents/users/$(userId)/wallets/$(walletId)/lists/$(listId)) &&
+              validReceipt(request.resource.data);
+          }
+        }
+
+        match /expenses/{expenseId} {
+          allow read, write: if signedIn() && userId == uid();
+        }
+        match /budgets/{budgetId} {
+          allow read, delete: if signedIn() && userId == uid();
+          allow create, update: if signedIn() && userId == uid() &&
+            request.resource.data.ownerUid == uid();
+        }
+
+        match /recurring/{recurringId} {
+          allow read, delete: if signedIn() && userId == uid();
+          allow create, update: if signedIn() && userId == uid() &&
+            request.resource.data.ownerUid == uid();
+        }
+      }
+    }
+
+    function savingsEmailMember(d) {
+      return signedIn() && request.auth.token.email_verified == true &&
+        request.auth.token.email is string && request.auth.token.email.lower() in d.memberEmails;
+    }
+    function savingsMember(d) {
+      return signedIn() && (d.ownerUid == uid() || savingsEmailMember(d));
+    }
+    match /shared_savings/{jarId} {
+      function validJar() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['ownerUid','ownerName','ownerEmail','title','detail','purpose','targetMinor','targetDate','memberEmails','virtualMembers','archived','createdAt','updatedAt']) &&
+          d.ownerUid is string && d.ownerName is string && d.ownerName.size() <= 100 && d.ownerEmail is string && d.ownerEmail.size() <= 254 &&
+          d.title is string && d.title.size() > 0 && d.title.size() <= 100 &&
+          d.detail is string && d.detail.size() <= 2000 && d.purpose in ['travel','occasion','project','purchase','emergency','other'] &&
+          d.targetMinor is int && d.targetMinor >= 0 && d.targetMinor <= 100000000000000 &&
+          (d.targetDate == null || d.targetDate is timestamp) &&
+          d.memberEmails is list && d.memberEmails.size() <= 30 &&
+          d.memberEmails.toSet().size() == d.memberEmails.size() &&
+          d.virtualMembers is map && d.virtualMembers.size() <= 30 &&
+          d.archived is bool && d.createdAt is timestamp && d.updatedAt == request.time;
+      }
+      allow get: if signedIn() && (!exists(/databases/$(database)/documents/shared_savings/$(jarId)) || savingsMember(resource.data));
+      allow list: if savingsMember(resource.data);
+      allow create: if signedIn() && validJar() && request.resource.data.ownerUid == uid() &&
+        request.resource.data.memberEmails.size() == 0 && request.resource.data.virtualMembers.size() == 0 &&
+        request.resource.data.archived == false && request.resource.data.createdAt == request.time;
+      allow update: if signedIn() && resource.data.ownerUid == uid() && validJar() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','detail','purpose','targetMinor','targetDate','memberEmails','virtualMembers','archived','updatedAt']);
+      allow delete: if false;
+      match /contributions/{entryId} {
+        function jar() { return get(/databases/$(database)/documents/shared_savings/$(jarId)).data; }
+        function validParticipant(j, d) {
+          return (d.participantKey == 'owner:' + j.ownerUid && d.participantName == j.ownerName) ||
+            (d.participantKey == 'email:' + d.participantName && d.participantName in j.memberEmails) ||
+            (d.participantKey.split(':').size() == 2 && d.participantKey.split(':')[0] == 'virtual' &&
+              j.virtualMembers.get(d.participantKey.split(':')[1], '') == d.participantName && d.participantName.size() > 0);
+        }
+        allow read: if savingsMember(jar());
+        function fundedProof(d,j) {
+          let wallet = /databases/$(database)/documents/users/$(uid())/wallets/personal;
+          let after = getAfter(wallet).data;
+          let ledger = /$(wallet)/balance_entries/$(after.lastBalanceEntryId);
+          let e = getAfter(ledger).data;
+          let movement = /$(wallet)/transactions/$(d.walletTransactionId);
+          let m = getAfter(movement).data;
+          return d.fundingOwnerUid == uid() && d.walletTransactionId == 'savings_' + jarId + '_' + entryId &&
+            (j.ownerUid != uid() || d.participantKey == 'owner:' + uid() || d.participantKey.matches('virtual:.*')) &&
+            !exists(/databases/$(database)/documents/_deletion_users/$(j.ownerUid)) &&
+            !exists(/databases/$(database)/documents/_deletion_savings/$(jarId)) &&
+            getAfter(/databases/$(database)/documents/shared_savings/$(jarId)).data == j &&
+            !exists(movement) && m.type == 'transfer_to_savings' && m.savingsJarId == jarId &&
+            m.savingsContributionId == entryId && m.date == d.date && m.createdAt == request.time &&
+            m.amount == d.amountMinor / 100.0 && get(wallet).data.get('dataVersion',0) >= 2 &&
+            after.lastSavingsJarId == jarId && after.lastSavingsEntryId == entryId &&
+            after.lastBalanceEntryId is string && after.lastBalanceEntryId.matches('[^/]{1,128}') &&
+            !exists(ledger) && e.sourceType == 'savings' && e.sourceId == entryId && e.jarId == jarId &&
+            e.operation == 'addSavingsContribution' && e.sourceUid == uid() && e.accountId == '' && e.treasuryId == '';
+        }
+        function validContribution(d,j) {
+          let legacy = ['actorUid','actorName','participantKey','participantName','amountMinor','date','note','createdAt'];
+          let funded = legacy.concat(['fundingOwnerUid','walletTransactionId']);
+          return savingsMember(j) && j.archived == false &&
+          request.resource.data.actorUid == uid() && request.resource.data.actorName is string && request.resource.data.actorName.size() <= 100 &&
+          request.resource.data.participantKey is string && request.resource.data.participantName is string &&
+          validParticipant(j, request.resource.data) &&
+          (j.ownerUid == uid() || request.resource.data.participantKey == 'email:' + request.auth.token.email.lower()) &&
+          request.resource.data.amountMinor is int && request.resource.data.amountMinor > 0 && request.resource.data.amountMinor <= 100000000000000 &&
+          request.resource.data.date is timestamp && request.resource.data.date <= request.time &&
+          request.resource.data.note is string && request.resource.data.note.size() <= 500 && request.resource.data.createdAt == request.time &&
+          (d.keys().hasOnly(legacy) || (d.keys().hasAll(funded) && d.keys().hasOnly(funded) && fundedProof(d,j)));
+        }
+        allow create: if validContribution(request.resource.data,jar());
+        allow update, delete: if false;
+      }
+    }
+
+
+    match /public_profiles/{profileId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == uid();
+      allow update: if signedIn() &&
+        resource.data.uid == uid() &&
+        request.resource.data.uid == uid();
+      allow delete: if false;
+    }
+
+    match /client_links/{linkId} {
+      allow get: if signedIn() &&
+        request.auth.token.email != null &&
+        resource.data.email == request.auth.token.email;
+      allow list: if false;
+      allow create: if signedIn() &&
+        request.resource.data.accountIds.size() == 1 &&
+        owns(request.resource.data.accountIds[0]);
+      allow update: if signedIn() &&
+        request.resource.data.accountIds.size() > 0 &&
+        owns(request.resource.data.accountIds[request.resource.data.accountIds.size() - 1]);
+      allow delete: if false;
+    }
+
+    match /account_invites/{inviteId} {
+      allow read: if signedIn() &&
+        request.auth.token.email != null &&
+        resource.data.email == request.auth.token.email;
+      allow create, update: if signedIn() &&
+        request.resource.data.inviterUid == uid() &&
+        accountAccess(request.resource.data.accountId);
+      allow delete: if signedIn() &&
+        (owns(resource.data.accountId) || resource.data.inviterUid == uid());
+    }
+
+    match /accounts/{accountId} {
+      allow read: if signedIn() &&
+        (resource.data.ownerUid == uid() || linked(accountId));
+      allow create: if signedIn() &&
+        !exists(/databases/$(database)/documents/_deletion_accounts/$(accountId)) && request.resource.data.ownerUid == uid();
+      allow update: if unchanged(['ownerUid', 'createdAt']) && (owns(accountId) ||
+        (linked(accountId) &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['totalExpenses', 'updatedAt'])));
+      allow delete: if owns(accountId);
+
+      match /clients/{clientId} {
+        allow read: if owns(accountId) ||
+          (linked(accountId) &&
+            (resource.data.uid == uid() || resource.data.addedByUid == uid()));
+        allow create: if owns(accountId) ||
+          (linked(accountId) && request.resource.data.addedByUid == uid());
+        allow delete: if owns(accountId) ||
+          (linked(accountId) && resource.data.addedByUid == uid());
+        allow update: if owns(accountId) ||
+          (
+            linked(accountId) &&
+            userData().keys().hasAny(['clientIds']) &&
+            userData().clientIds.get(accountId, '') == clientId &&
+            request.resource.data.uid == uid() &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['uid', 'photoUrl', 'linkedAt'])
+          );
+      }
+
+      match /lists/{listId} {
+        allow read: if owns(accountId) ||
+          (linked(accountId) &&
+            (resource.data.createdByUid == uid() ||
+              sharedWithCurrentUser(resource.data)));
+        allow create: if owns(accountId) ||
+          (linked(accountId) && request.resource.data.createdByUid == uid());
+        allow update: if unchanged(['createdByUid', 'createdAt', 'kind']) && (owns(accountId) ||
+          (linked(accountId) && resource.data.createdByUid == uid() && unchanged(['deleting'])) ||
+          (canUseList(accountId, listId) &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['total', 'updatedAt'])));
+        allow delete: if owns(accountId);
+
+        match /receipts/{receiptId} {
+          allow read: if canViewListEntry(accountId, listId, resource.data.createdByUid);
+          allow create: if canUseList(accountId, listId) && validReceipt(request.resource.data);
+          allow update: if canUseList(accountId, listId) &&
+            resource.data.createdByUid == uid() && validReceipt(request.resource.data);
+          allow delete: if owns(accountId) ||
+            (canUseList(accountId, listId) && resource.data.createdByUid == uid());
+        }
+
+        match /sublists/{sublistId} {
+          function expenseValue(data) {
+            return data.get('listId','') == listId && data.get('sublistId','') == sublistId &&
+              data.get('createdByUid','') == uid() ? data.get('total',0) : 0;
+          }
+          function expenseChange() {
+            let path = /databases/$(database)/documents/accounts/$(accountId)/expenses/$(request.resource.data.lastExpenseId);
+            let before = exists(path) ? get(path).data : {};
+            let after = existsAfter(path) ? getAfter(path).data : {};
+            return before != after && request.resource.data.total == resource.data.total + (expenseValue(after) - expenseValue(before));
+          }
+          allow read: if owns(accountId) || (canUseList(accountId,listId) &&
+            (resource.data.createdByUid == uid() || sharedWithCurrentUser(resource.data)));
+          allow create: if canUseList(accountId, listId) &&
+            request.resource.data.createdByUid == uid();
+          allow update: if unchanged(['createdByUid', 'createdAt', 'listId']) && (owns(accountId) ||
+            (canUseList(accountId, listId) &&
+              ((resource.data.createdByUid == uid() && unchanged(['deleting'])) ||
+              (sharedWithCurrentUser(resource.data) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['total','lastExpenseId']) && expenseChange()))));
+          allow delete: if owns(accountId);
+
+          match /receipts/{receiptId} {
+            allow read: if owns(accountId) ||
+              (canUseList(accountId, listId) &&
+                resource.data.createdByUid == uid());
+            allow create: if canUseList(accountId, listId) &&
+              get(/databases/$(database)/documents/accounts/$(accountId)/lists/$(listId)/sublists/$(sublistId)).data.createdByUid == uid() &&
+              validReceipt(request.resource.data);
+            allow update: if canUseList(accountId, listId) &&
+              resource.data.createdByUid == uid() &&
+              validReceipt(request.resource.data);
+            allow delete: if owns(accountId) ||
+              (canUseList(accountId, listId) &&
+                resource.data.createdByUid == uid());
+          }
+        }
+      }
+
+      match /expenses/{expenseId} {
+        function validListMove() {
+          let oldList = resource.data.listId;
+          let newList = request.resource.data.listId;
+          let source = /databases/$(database)/documents/accounts/$(accountId)/lists/$(oldList);
+          let destination = /databases/$(database)/documents/accounts/$(accountId)/lists/$(newList);
+          let amount = resource.data.total;
+          let sublist = resource.data.get('sublistId', '');
+          let sublistPath = /databases/$(database)/documents/accounts/$(accountId)/lists/$(oldList)/sublists/$(sublist);
+          return oldList != newList && amount is number && amount > 0 &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['listId', 'sublistId', 'updatedAt']) &&
+            request.resource.data.sublistId == '' &&
+            (owns(accountId) || resource.data.createdByUid == uid()) &&
+            canUseList(accountId, oldList) && canUseList(accountId, newList) &&
+            get(source).data.kind == get(destination).data.kind &&
+            resource.data.kind == get(destination).data.kind &&
+            getAfter(source).data.total == get(source).data.total - amount &&
+            getAfter(destination).data.total == get(destination).data.total + amount &&
+            (sublist == '' || getAfter(sublistPath).data.total == get(sublistPath).data.total - amount);
+        }
+        allow read: if canViewListEntry(
+          accountId,
+          resource.data.listId,
+          resource.data.createdByUid
+        );
+        allow create: if validExpenseClientAttribution(accountId, request.resource.data) && (canUseList(accountId, request.resource.data.listId) &&
+          request.resource.data.createdByUid == uid());
+        allow update: if validExpenseClientAttribution(accountId, request.resource.data) && (validListMove() || (unchanged(['createdByUid', 'createdAt', 'listId', 'sublistId', 'operationId']) && (owns(accountId) ||
+          (canUseList(accountId, resource.data.listId) &&
+            resource.data.createdByUid == uid()))));
+        allow delete: if owns(accountId) ||
+          (canUseList(accountId, resource.data.listId) &&
+            resource.data.createdByUid == uid());
+      }
+
+      match /treasuries/{treasuryId} {
+        allow get: if treasuryId == 'member_' + uid() && linked(accountId) &&
+          !exists(/databases/$(database)/documents/accounts/$(accountId)/treasuries/$(treasuryId));
+        function root() { return /databases/$(database)/documents/accounts/$(accountId)/treasuries/$(treasuryId); }
+        // Enforced on the server, including batches queued by older clients.
+        function validBalance() {
+          return request.resource.data.balance is number &&
+            request.resource.data.balance >= 0 &&
+            request.resource.data.balance <= 1000000000000;
+        }
+        allow read: if owns(accountId) ||
+          (linked(accountId) && resource.data.ownerUid == uid());
+        allow create: if validBalance() && (owns(accountId) ||
+          (linked(accountId) && request.resource.data.ownerUid == uid()));
+        allow delete: if owns(accountId) ||
+          (linked(accountId) && resource.data.ownerUid == uid());
+        allow update: if ((validBalance() && unchanged(['balanceRevision','lastBalanceEntryId'])) || recordedBalanceChange(root())) && unchanged(['ownerUid']) && (owns(accountId) ||
+          (linked(accountId) && resource.data.ownerUid == uid() &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['balance','balanceRevision','lastBalanceEntryId'])));
+
+        match /balance_entries/{entryId} {
+          allow read: if owns(accountId) || (linked(accountId) && get(root()).data.ownerUid == uid());
+          allow create: if validBalanceEntry(root(), entryId) && (owns(accountId) ||
+            (linked(accountId) && getAfter(root()).data.ownerUid == uid()));
+          allow update, delete: if false;
+        }
+
+        match /transactions/{transactionId} {
+          allow read, create: if owns(accountId) ||
+            (linked(accountId) &&
+              get(/databases/$(database)/documents/accounts/$(accountId)/treasuries/$(treasuryId)).data.ownerUid == uid());
+          allow update: if unchanged(['createdByUid', 'createdAt', 'type', 'category']) && (owns(accountId) ||
+            (linked(accountId) &&
+              get(/databases/$(database)/documents/accounts/$(accountId)/treasuries/$(treasuryId)).data.ownerUid == uid()));
+          allow delete: if owns(accountId) ||
+            (linked(accountId) &&
+              get(/databases/$(database)/documents/accounts/$(accountId)/treasuries/$(treasuryId)).data.ownerUid == uid());
+        }
+      }
+
+      match /advances/{advanceId} {
+        allow read: if owns(accountId) ||
+          (linked(accountId) &&
+            (resource.data.clientUid == uid() ||
+              resource.data.createdByUid == uid() ||
+              (userData().keys().hasAny(['clientIds']) &&
+                userData().clientIds.get(accountId, '') == resource.data.clientId) ||
+              get(/databases/$(database)/documents/accounts/$(accountId)/clients/$(resource.data.clientId)).data.uid == uid()));
+        allow create: if owns(accountId) ||
+          (linked(accountId) &&
+            request.resource.data.createdByUid == uid() &&
+            get(/databases/$(database)/documents/accounts/$(accountId)/treasuries/$(request.resource.data.treasuryId)).data.ownerUid == uid() &&
+            (request.resource.data.direction == 'granted' ||
+              (request.resource.data.direction == 'received' &&
+                request.resource.data.clientUid == uid())));
+        allow update: if unchanged(['createdByUid', 'createdAt', 'direction', 'clientId', 'treasuryId', 'operationId', 'transactionId']) && (owns(accountId) ||
+          (linked(accountId) &&
+            ((userData().keys().hasAny(['clientIds']) &&
+                userData().clientIds.get(accountId, '') == resource.data.clientId) ||
+              get(/databases/$(database)/documents/accounts/$(accountId)/clients/$(resource.data.clientId)).data.uid == uid()) &&
+            request.resource.data.clientUid == uid() &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly([
+                'clientUid', 'clientEmail', 'linkedAt',
+                'creditedTreasuryUid', 'clientTreasuryId', 'creditedAt'
+              ])) ||
+          (linked(accountId) &&
+            resource.data.createdByUid == uid()));
+        allow delete: if owns(accountId) ||
+          (linked(accountId) &&
+            resource.data.createdByUid == uid());
+      }
+
+      match /operations/{operationId} {
+        allow read: if owns(accountId) ||
+          (linked(accountId) && resource.data.createdByUid == uid());
+        allow create: if owns(accountId) ||
+          (linked(accountId) && request.resource.data.createdByUid == uid());
+        allow update: if unchanged(['createdByUid', 'createdAt', 'type', 'category', 'clientId']) && (owns(accountId) ||
+          (linked(accountId) && resource.data.createdByUid == uid()));
+        allow delete: if owns(accountId) ||
+          (linked(accountId) && resource.data.createdByUid == uid());
+      }
+    }
+  }
+}
+
+
+
+

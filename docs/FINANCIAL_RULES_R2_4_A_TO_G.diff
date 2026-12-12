@@ -1,0 +1,78 @@
+diff --git a/deployment/firestore-wallet-hotfix.rules b/deployment/firestore-financial-transition-g.rules
+index aa20f5f..129519a 100644
+--- a/deployment/firestore-wallet-hotfix.rules
++++ b/deployment/firestore-financial-transition-g.rules
+@@ -1,4 +1,6 @@
+ rules_version = '2';
++// TRANSITIONAL | NOT FINAL | UNPUBLISHED
++// Derived from production A. Purpose: Client 45 rollout bridge.
+ service cloud.firestore {
+   match /databases/{database}/documents {
+     function signedIn() {
+@@ -35,7 +37,8 @@ service cloud.firestore {
+         kind == 'walletExpense' ? -data.get('total', 0) :
+         kind == 'advance' ? advanceValue(data, treasuryId) :
+         kind == 'treasuryDeposit' ? (data.get('treasuryId', '') == treasuryId && data.get('type', '') == 'credit' && data.get('category', '') == 'treasury_deposit' ? data.get('amount', 0) : 0) :
+-        kind == 'savings' ? -data.get('amountMinor', 0) / 100 :
++        kind == 'savings' ? (data.keys().hasAll(['fundingOwnerUid','walletTransactionId'])
++          ? -data.amountMinor / 100.0 : -data.get('amountMinor', 0) / 100) :
+         walletTransactionValue(data);
+     }
+     function sourceDeltaMatches(path, root, d) {
+@@ -49,7 +52,9 @@ service cloud.firestore {
+       let accountRoot = /databases/$(database)/documents/accounts/$(d.accountId)/treasuries/$(d.treasuryId);
+       let walletRoot = /databases/$(database)/documents/users/$(d.sourceUid)/wallets/personal;
+       let walletSource = /$(walletRoot)/transactions/$(d.sourceId);
+-      let walletData = existsAfter(walletSource) ? getAfter(walletSource).data : (exists(walletSource) ? get(walletSource).data : {});
++      // Savings binds directly to its contribution, never to this transfer lookup.
++      let walletData = d.sourceType == 'savings' ? {} :
++        (existsAfter(walletSource) ? getAfter(walletSource).data : (exists(walletSource) ? get(walletSource).data : {}));
+       return d.sourceId is string && d.sourceId.size() > 0 && d.sourceId.size() <= 128 &&
+         ((d.sourceType == 'accountExpense' && root == accountRoot &&
+           sourceDeltaMatches(/databases/$(database)/documents/accounts/$(d.accountId)/expenses/$(d.sourceId), root, d)) ||
+@@ -309,15 +314,40 @@ service cloud.firestore {
+               j.virtualMembers.get(d.participantKey.split(':')[1], '') == d.participantName && d.participantName.size() > 0);
+         }
+         allow read: if savingsMember(jar());
+-        allow create: if savingsMember(jar()) && jar().archived == false &&
+-          request.resource.data.keys().hasOnly(['actorUid','actorName','participantKey','participantName','amountMinor','date','note','createdAt']) &&
++        function fundedProof(d,j) {
++          let wallet = /databases/$(database)/documents/users/$(uid())/wallets/personal;
++          let after = getAfter(wallet).data;
++          let ledger = /$(wallet)/balance_entries/$(after.lastBalanceEntryId);
++          let e = getAfter(ledger).data;
++          let movement = /$(wallet)/transactions/$(d.walletTransactionId);
++          let m = getAfter(movement).data;
++          return d.fundingOwnerUid == uid() && d.walletTransactionId == 'savings_' + jarId + '_' + entryId &&
++            (j.ownerUid != uid() || d.participantKey == 'owner:' + uid() || d.participantKey.matches('virtual:.*')) &&
++            !exists(/databases/$(database)/documents/_deletion_users/$(j.ownerUid)) &&
++            !exists(/databases/$(database)/documents/_deletion_savings/$(jarId)) &&
++            getAfter(/databases/$(database)/documents/shared_savings/$(jarId)).data == j &&
++            !exists(movement) && m.type == 'transfer_to_savings' && m.savingsJarId == jarId &&
++            m.savingsContributionId == entryId && m.date == d.date && m.createdAt == request.time &&
++            m.amount == d.amountMinor / 100.0 && get(wallet).data.get('dataVersion',0) >= 2 &&
++            after.lastSavingsJarId == jarId && after.lastSavingsEntryId == entryId &&
++            after.lastBalanceEntryId is string && after.lastBalanceEntryId.matches('[^/]{1,128}') &&
++            !exists(ledger) && e.sourceType == 'savings' && e.sourceId == entryId && e.jarId == jarId &&
++            e.operation == 'addSavingsContribution' && e.sourceUid == uid() && e.accountId == '' && e.treasuryId == '';
++        }
++        function validContribution(d,j) {
++          let legacy = ['actorUid','actorName','participantKey','participantName','amountMinor','date','note','createdAt'];
++          let funded = legacy.concat(['fundingOwnerUid','walletTransactionId']);
++          return savingsMember(j) && j.archived == false &&
+           request.resource.data.actorUid == uid() && request.resource.data.actorName is string && request.resource.data.actorName.size() <= 100 &&
+           request.resource.data.participantKey is string && request.resource.data.participantName is string &&
+-          validParticipant(jar(), request.resource.data) &&
+-          (jar().ownerUid == uid() || request.resource.data.participantKey == 'email:' + request.auth.token.email.lower()) &&
++          validParticipant(j, request.resource.data) &&
++          (j.ownerUid == uid() || request.resource.data.participantKey == 'email:' + request.auth.token.email.lower()) &&
+           request.resource.data.amountMinor is int && request.resource.data.amountMinor > 0 && request.resource.data.amountMinor <= 100000000000000 &&
+           request.resource.data.date is timestamp && request.resource.data.date <= request.time &&
+-          request.resource.data.note is string && request.resource.data.note.size() <= 500 && request.resource.data.createdAt == request.time;
++          request.resource.data.note is string && request.resource.data.note.size() <= 500 && request.resource.data.createdAt == request.time &&
++          (d.keys().hasOnly(legacy) || (d.keys().hasAll(funded) && d.keys().hasOnly(funded) && fundedProof(d,j)));
++        }
++        allow create: if validContribution(request.resource.data,jar());
+         allow update, delete: if false;
+       }
+     }

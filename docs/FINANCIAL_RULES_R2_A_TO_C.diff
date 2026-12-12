@@ -1,0 +1,211 @@
+diff --git a/deployment/firestore-wallet-hotfix.rules b/deployment/firestore-financial-integrity-candidate.rules
+index aa20f5f..8a3204c 100644
+--- a/deployment/firestore-wallet-hotfix.rules
++++ b/deployment/firestore-financial-integrity-candidate.rules
+@@ -1,4 +1,7 @@
+ rules_version = '2';
++// UNPUBLISHED — Financial Rules Repair R1, 2026-11-26. Wallet integrity and funded savings.
++// sarfiyat-app / cloud.firestore / ruleset 16748e50-8fdd-460d-b4c7-0b58c845b78b
++// Production SHA-256: 6a69917513b058521e5304ef248ce8a48bfb255d43b8e8125d36d1133cf0fd9f
+ service cloud.firestore {
+   match /databases/{database}/documents {
+     function signedIn() {
+@@ -35,7 +38,7 @@ service cloud.firestore {
+         kind == 'walletExpense' ? -data.get('total', 0) :
+         kind == 'advance' ? advanceValue(data, treasuryId) :
+         kind == 'treasuryDeposit' ? (data.get('treasuryId', '') == treasuryId && data.get('type', '') == 'credit' && data.get('category', '') == 'treasury_deposit' ? data.get('amount', 0) : 0) :
+-        kind == 'savings' ? -data.get('amountMinor', 0) / 100 :
++        kind == 'savings' ? -data.get('amountMinor', 0) / 100.0 :
+         walletTransactionValue(data);
+     }
+     function sourceDeltaMatches(path, root, d) {
+@@ -88,6 +91,71 @@ service cloud.firestore {
+         !exists(/$(root)/balance_entries/$(id)) && validBalanceEntry(root, id);
+     }
+ 
++    function walletRootPath(userId) {
++      return /databases/$(database)/documents/users/$(userId)/wallets/personal;
++    }
++    function validId(id) {
++      return id is string && id.matches('[^/]{1,128}');
++    }
++    // The entry's own create rule checks the old/new root, revision, and actual source.
++    function freshEntry(root) {
++      let id = getAfter(root).data.lastBalanceEntryId;
++      return validId(id) && !exists(/$(root)/balance_entries/$(id)) &&
++        getAfter(/$(root)/balance_entries/$(id)).data.createdAt == request.time;
++    }
++    function entryFor(root, kind, id) {
++      let entry = getAfter(/$(root)/balance_entries/$(getAfter(root).data.lastBalanceEntryId)).data;
++      return freshEntry(root) && entry.sourceType == kind && entry.sourceId == id;
++    }
++    function expenseMovement(root, expenseId, e) {
++      let tx = getAfter(/$(root)/transactions/$(e.walletTransactionId)).data;
++      return validId(e.walletTransactionId) && tx.type == 'expense' && tx.expenseId == expenseId &&
++        tx.amount == e.total && tx.listId == e.listId && tx.date == e.date;
++    }
++    function expenseShape(root, e) {
++      return e.unitPrice is number && e.unitPrice > 0 && e.quantity is number && e.quantity > 0 &&
++        e.total == e.unitPrice * e.quantity && e.total > 0 && e.total <= 1000000000000 &&
++        validId(e.listId) && exists(/$(root)/lists/$(e.listId)) &&
++        get(/$(root)/lists/$(e.listId)).data.get('deleting', false) == false;
++    }
++    function transferPair(tx, txId, creating) {
++      let treasury = /databases/$(database)/documents/accounts/$(tx.accountId)/treasuries/$(tx.treasuryId);
++      let op = /databases/$(database)/documents/accounts/$(tx.accountId)/operations/$(tx.relatedOperationId);
++      let data = creating ? getAfter(op).data : get(op).data;
++      return validId(tx.accountId) && validId(tx.treasuryId) && validId(tx.relatedOperationId) &&
++        get(treasury).data.ownerUid == uid() &&
++        entryFor(treasury, 'walletTransaction', txId) &&
++        data.createdByUid == uid() && data.type == 'transfer' && data.amount == tx.amount &&
++        (creating ? !exists(op) : !existsAfter(op));
++    }
++    function cashMovement(root, id, d, creating) {
++      return d.amount is number && d.amount > 0 && d.amount <= 1000000000000 &&
++        (!creating || (d.date is timestamp && d.createdAt == request.time &&
++          d.source is string && d.title is string)) &&
++        entryFor(root, 'walletTransaction', id) &&
++        (d.type == 'deposit' || (d.type in ['transfer_from_treasury','transfer_to_treasury'] &&
++          transferPair(d, id, creating)));
++    }
++    function walletEntryOperation(root, d) {
++      let txPath = /$(root)/transactions/$(d.sourceId);
++      let expensePath = /$(root)/expenses/$(d.sourceId);
++      return (d.sourceType == 'savings' && d.operation == 'addSavingsContribution') ||
++        (d.sourceType == 'walletExpense' && d.jarId == '' && d.operation == (
++          !exists(expensePath) ? 'addWalletExpense' :
++          existsAfter(expensePath) ? 'updateWalletExpense' : 'deleteWalletExpense')) ||
++        (d.sourceType == 'walletTransaction' && d.jarId == '' && d.operation == (
++          !existsAfter(txPath) ? 'deleteWalletTransaction' :
++          getAfter(txPath).data.type == 'deposit' ? 'addWalletMoney' : 'transferTreasuryWallet'));
++    }
++    function linkedSavingsMovement(root, id, d) {
++      let path = /databases/$(database)/documents/shared_savings/$(d.savingsJarId)/contributions/$(d.savingsContributionId);
++      let c = getAfter(path).data;
++      return validId(d.savingsJarId) && validId(d.savingsContributionId) &&
++        !exists(path) && c.fundingOwnerUid == uid() && c.walletTransactionId == id &&
++        c.date == d.date && d.createdAt == request.time &&
++        c.amountMinor / 100.0 == d.amount && entryFor(root, 'savings', d.savingsContributionId);
++    }
++
+     // Optional for legacy clients. A linked user can attribute a purchase only
+     // to their own account client; the account owner can record for any client.
+     function validExpenseClientAttribution(accountId, data) {
+@@ -223,13 +291,24 @@ service cloud.firestore {
+       }
+ 
+       match /wallets/{walletId} {
+-        allow read, write: if signedIn() && userId == uid();
++        function mine() { return signedIn() && userId == uid() && walletId == 'personal'; }
++        function root() { return walletRootPath(userId); }
++        allow read: if signedIn() && userId == uid();
++        allow create: if mine() && request.resource.data.balance == 0 &&
++          !request.resource.data.keys().hasAny(['lastBalanceEntryId','balanceRevision']);
++        allow update: if mine() &&
++          (unchanged(['balance','balanceRevision','lastBalanceEntryId','lastSavingsJarId','lastSavingsEntryId']) ||
++          (boundedBalance(request.resource.data) && request.resource.data.balance != resource.data.balance &&
++            freshEntry(root())));
++        allow delete: if false;
+ 
+         // Balance entries are written atomically with their source operation.
+         match /balance_entries/{entryId} {
+           allow read: if signedIn() && userId == uid();
+-          allow create: if signedIn() && userId == uid() &&
+-            validBalanceEntry(/databases/$(database)/documents/users/$(userId)/wallets/$(walletId), entryId);
++          allow create: if mine() && request.resource.data.accountId == '' &&
++            request.resource.data.treasuryId == '' && request.resource.data.sourceUid == uid() &&
++            validId(request.resource.data.sourceId) && walletEntryOperation(root(), request.resource.data) &&
++            validBalanceEntry(root(), entryId);
+           allow update, delete: if false;
+         }
+ 
+@@ -241,7 +320,23 @@ service cloud.firestore {
+         }
+ 
+         match /transactions/{transactionId} {
+-          allow read, write: if signedIn() && userId == uid();
++          function purchase(d) {
++            let expense = getAfter(/$(root())/expenses/$(d.expenseId)).data;
++            return validId(d.expenseId) && expense.walletTransactionId == transactionId &&
++              expenseMovement(root(), d.expenseId, expense);
++          }
++          allow read: if signedIn() && userId == uid();
++          allow create: if mine() && (request.resource.data.type == 'expense'
++            ? (!exists(/$(root())/expenses/$(request.resource.data.expenseId)) && purchase(request.resource.data))
++            : request.resource.data.type == 'transfer_to_savings'
++              ? linkedSavingsMovement(root(), transactionId, request.resource.data)
++              : cashMovement(root(), transactionId, request.resource.data, true));
++          allow update: if mine() && resource.data.type == 'expense' &&
++            unchanged(['expenseId','type','createdAt']) && purchase(request.resource.data);
++          allow delete: if mine() && (resource.data.type == 'expense'
++            ? (get(/$(root())/expenses/$(resource.data.expenseId)).data.walletTransactionId == transactionId &&
++              !existsAfter(/$(root())/expenses/$(resource.data.expenseId)))
++            : cashMovement(root(), transactionId, resource.data, false));
+         }
+ 
+         match /lists/{listId} {
+@@ -255,7 +350,25 @@ service cloud.firestore {
+         }
+ 
+         match /expenses/{expenseId} {
+-          allow read, write: if signedIn() && userId == uid();
++          // Older persisted purchases have no mirror movement. The original expense
++          // is still the authoritative source; any refund/edit must carry its ledger.
++          function historicalPurchase() {
++            return resource.data.get('walletTransactionId', null) == null &&
++              resource.data.total is number && resource.data.total > 0;
++          }
++          allow read: if signedIn() && userId == uid();
++          allow create: if mine() && expenseShape(root(), request.resource.data) &&
++            expenseMovement(root(), expenseId, request.resource.data) &&
++            !exists(/$(root())/transactions/$(request.resource.data.walletTransactionId)) &&
++            entryFor(root(), 'walletExpense', expenseId);
++          allow update: if mine() && unchanged(['walletTransactionId','createdByUid','createdAt']) &&
++            expenseShape(root(), request.resource.data) &&
++            (historicalPurchase() || expenseMovement(root(), expenseId, request.resource.data)) &&
++            (unchanged(['total']) || entryFor(root(), 'walletExpense', expenseId));
++          allow delete: if mine() && entryFor(root(), 'walletExpense', expenseId) &&
++            (historicalPurchase() ||
++              (get(/$(root())/transactions/$(resource.data.walletTransactionId)).data.expenseId == expenseId &&
++              !existsAfter(/$(root())/transactions/$(resource.data.walletTransactionId))));
+         }
+         match /budgets/{budgetId} {
+           allow read, delete: if signedIn() && userId == uid();
+@@ -308,16 +421,34 @@ service cloud.firestore {
+             (d.participantKey.split(':').size() == 2 && d.participantKey.split(':')[0] == 'virtual' &&
+               j.virtualMembers.get(d.participantKey.split(':')[1], '') == d.participantName && d.participantName.size() > 0);
+         }
++        function funded(d) {
++          let root = walletRootPath(uid());
++          let wallet = getAfter(root).data;
++          let path = /$(root)/transactions/$(d.walletTransactionId);
++          let movement = getAfter(path).data;
++          let entry = getAfter(/$(root)/balance_entries/$(wallet.lastBalanceEntryId)).data;
++          return jar() == getAfter(/databases/$(database)/documents/shared_savings/$(jarId)).data &&
++            d.fundingOwnerUid == uid() && d.walletTransactionId == 'savings_' + jarId + '_' + entryId &&
++            !exists(path) && movement.type == 'transfer_to_savings' && movement.savingsJarId == jarId &&
++            movement.savingsContributionId == entryId && movement.amount == d.amountMinor / 100.0 &&
++            wallet.lastSavingsJarId == jarId && wallet.lastSavingsEntryId == entryId &&
++            get(root).data.get('dataVersion', 0) >= 2 && entry.jarId == jarId &&
++            entry.operation == 'addSavingsContribution' && entryFor(root, 'savings', entryId);
++        }
+         allow read: if savingsMember(jar());
+         allow create: if savingsMember(jar()) && jar().archived == false &&
+-          request.resource.data.keys().hasOnly(['actorUid','actorName','participantKey','participantName','amountMinor','date','note','createdAt']) &&
++          !exists(/databases/$(database)/documents/_deletion_users/$(jar().ownerUid)) &&
++          !exists(/databases/$(database)/documents/_deletion_savings/$(jarId)) &&
++          request.resource.data.keys().hasOnly(['actorUid','actorName','participantKey','participantName','amountMinor','date','note','createdAt','fundingOwnerUid','walletTransactionId']) &&
+           request.resource.data.actorUid == uid() && request.resource.data.actorName is string && request.resource.data.actorName.size() <= 100 &&
+           request.resource.data.participantKey is string && request.resource.data.participantName is string &&
+           validParticipant(jar(), request.resource.data) &&
+-          (jar().ownerUid == uid() || request.resource.data.participantKey == 'email:' + request.auth.token.email.lower()) &&
++          (jar().ownerUid == uid()
++            ? (request.resource.data.participantKey == 'owner:' + uid() || request.resource.data.participantKey.matches('virtual:.*'))
++            : request.resource.data.participantKey == 'email:' + request.auth.token.email.lower()) &&
+           request.resource.data.amountMinor is int && request.resource.data.amountMinor > 0 && request.resource.data.amountMinor <= 100000000000000 &&
+           request.resource.data.date is timestamp && request.resource.data.date <= request.time &&
+-          request.resource.data.note is string && request.resource.data.note.size() <= 500 && request.resource.data.createdAt == request.time;
++          request.resource.data.note is string && request.resource.data.note.size() <= 500 && request.resource.data.createdAt == request.time && funded(request.resource.data);
+         allow update, delete: if false;
+       }
+     }
