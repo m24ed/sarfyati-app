@@ -1,0 +1,59 @@
+flowchart TD
+    start([فتح التطبيق]) --> intro{"اكتملت الجولة؟"}
+    intro -->|لا| tour["الجولة التعريفية"] --> auth["الدخول أو التسجيل"]
+    intro -->|نعم| session{"جلسة صالحة؟"}
+    session -->|لا| auth
+    auth --> method["البريد أو Google"] --> valid{"نجح الدخول؟"}
+    valid -->|لا| retry["تصحيح البيانات أو استعادة كلمة المرور"] --> auth
+    valid -->|نعم| platform{"واجهة التشغيل"}
+    session -->|نعم| platform
+    platform --> win["لوحة ويندوز"]
+    platform --> phone["واجهة الهاتف"]
+    phone --> home["الرئيسية"]
+    phone --> accounts["الحسابات"]
+    phone --> wallet["المحفظة"]
+    phone --> profile["حسابي"]
+    phone --> quick["إضافة سريعة"]
+    win --> quick
+    quick --> select["اختيار الإجراء والوجهة"]
+    home --> summary["الخلاصة والأرصدة وآخر الحركات"]
+    home --> plan["الميزانية والدوريات والأهداف والتحديات"]
+    home --> jar["حصالة مشتركة"] --> contribution["تسجيل مساهمة دون خصم مالي"]
+    home --> debts["دين أو قسط أو سلفة شخصية"] --> pay{"دفعة موجبة ضمن المتبقي؟"}
+    pay -->|نعم| due["تحديث المدفوع والاستحقاق"]
+    pay -->|لا| debts
+    profile --> reports["التقارير والإحصاءات"]
+    profile --> tools["الملاحظات والحاسبة والإشعارات والمساعدة"]
+    profile --> privacy["تأكيد البريد والخصوصية وطلب الحذف"]
+    profile --> logout["تسجيل الخروج"] --> auth
+    accounts --> acc["إنشاء حساب مالي أو اختياره"]
+    acc --> customer["ربط عميل من الدليل"] --> advance{"هل يكفي رصيد الصندوق للسلفة؟"}
+    advance -->|لا| stop["رفض منح السلفة ومراجعة المبلغ"] --> customer
+    advance -->|نعم| grant["خصم السلفة من المانح وإضافتها لصندوق العميل المرتبط عند استيفاء الشروط"]
+    acc --> list["قائمة عادية أو خاصة أو قسم فرعي"]
+    acc --> direct["مصروف مباشر"]
+    list --> form["الصنف والكمية والسعر والتاريخ"]
+    direct --> form
+    form --> funding["تحديد العميل ومصدر الصرف"] --> check{"المدخلات والوجهة صالحة؟"}
+    check -->|لا| form
+    check -->|نعم| save["تسجيل المصروف وتحديث مصدره مرة واحدة مع احتمال ظهور عجز"]
+    save --> kind{"مصروف خاص؟"}
+    kind -->|نعم| privateList["مجموع منفصل وتسديد يعيد المبلغ للصندوق المرتبط"]
+    kind -->|لا| total["تحديث مجموع المصروفات العادية"] --> summary
+    wallet --> deposit["إيداع ومراجعة الرصيد"]
+    wallet --> purchases["قائمة مشتريات شخصية"] --> spend["الخصم من المحفظة"]
+    wallet --> transfer["اختيار الحساب واتجاه التحويل"] --> online{"تأكد التحويل؟"}
+    online -->|نعم| balances["تحديث الصندوق والمحفظة دون تسجيل شراء"]
+    online -->|لا| review["مراجعة الاتصال وحالة العملية"]
+    purchases --> receipt["اختيار صورة أو مسح فاتورة"]
+    list --> receipt
+    receipt --> ready{"اكتمل الرفع؟"}
+    ready -->|لا| error["مراجعة الملف والصلاحية"]
+    ready -->|نعم| show["عرض الفاتورة في وجهتها"]
+    list --> pdf["معاينة تقرير القائمة وطباعته"]
+    classDef nav fill:#2849bc,color:#fff,stroke:#183492
+    classDef done fill:#d9f3e9,color:#064d3f,stroke:#308877
+    classDef issue fill:#ffebd9,color:#80391c,stroke:#c98458
+    class home,accounts,wallet,profile,quick,phone,win nav
+    class show,balances,save,due,contribution,summary,grant done
+    class error,review,stop,retry issue
